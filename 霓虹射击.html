@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Neon FPS - 赛博射击</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/PointerLockControls.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Segoe UI', sans-serif; user-select: none; }
+        
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none;
+            display: flex; flex-direction: column; justify-content: space-between;
+        }
+        
+        #crosshair {
+            position: absolute; top: 50%; left: 50%;
+            width: 20px; height: 20px;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+        }
+        #crosshair::before, #crosshair::after {
+            content: ''; position: absolute; background: #00ffcc;
+        }
+        #crosshair::before { top: 9px; left: 0; width: 20px; height: 2px; }
+        #crosshair::after { top: 0; left: 9px; width: 2px; height: 20px; }
+
+        .hud-panel { padding: 30px; display: flex; justify-content: space-between; color: #fff; text-shadow: 0 0 10px #00ffcc; }
+        .score-box { font-size: 32px; font-weight: bold; color: #00ffcc; }
+        .health-box { font-size: 32px; font-weight: bold; color: #ff0055; }
+        
+        #overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.85);
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            pointer-events: auto; z-index: 10;
+            backdrop-filter: blur(5px);
+        }
+        h1 { color: #fff; font-size: 60px; margin: 0 0 20px 0; text-shadow: 0 0 20px #00d2ff; text-transform: uppercase; letter-spacing: 5px; }
+        p { color: #aaa; font-size: 16px; margin-top: 5px; letter-spacing: 1px; }
+        
+        /* 难度选择按钮样式 */
+        .diff-container {
+            display: flex;
+            gap: 15px;
+            margin: 30px 0;
+        }
+        .diff-btn {
+            background: transparent;
+            border: 1px solid #444;
+            color: #888;
+            padding: 10px 25px;
+            font-size: 16px;
+            cursor: pointer;
+            transition: all 0.3s;
+            border-radius: 4px;
+            text-transform: uppercase;
+        }
+        .diff-btn:hover {
+            border-color: #fff;
+            color: #fff;
+        }
+        .diff-btn.active {
+            border-color: #00ffcc;
+            background: rgba(0, 255, 204, 0.1);
+            color: #00ffcc;
+            box-shadow: 0 0 15px rgba(0, 255, 204, 0.3);
+            font-weight: bold;
+        }
+
+        #start-btn {
+            margin-top: 10px; padding: 15px 60px;
+            font-size: 24px; background: #00ffcc; color: #000;
+            border: none; cursor: pointer;
+            transition: 0.2s; text-transform: uppercase; letter-spacing: 2px;
+            font-weight: bold;
+            border-radius: 4px;
+        }
+        #start-btn:hover { background: #fff; box-shadow: 0 0 30px #00ffcc; transform: scale(1.05); }
+
+        .hit-text {
+            position: absolute; color: #fff; font-weight: bold; font-size: 24px;
+            animation: floatUp 1s forwards; pointer-events: none;
+            text-shadow: 0 0 5px #ff0055;
+        }
+        @keyframes floatUp {
+            0% { opacity: 1; transform: translateY(0) scale(1); }
+            100% { opacity: 0; transform: translateY(-50px) scale(1.5); }
+        }
+    </style>
+</head>
+<body>
+
+    <div id="container"></div>
+
+    <div id="ui-layer">
+        <div class="hud-panel">
+            <div class="score-box">SCORE: <span id="score">0</span></div>
+            <div class="health-box">HP: <span id="health">100</span>%</div>
+        </div>
+        <div id="crosshair"></div>
+    </div>
+
+    <div id="overlay">
+        <h1>Neon Shooter</h1>
+        <p>WASD 移动 | 鼠标瞄准 | 左键射击</p>
+        
+        <!-- 难度选择面板 -->
+        <div class="diff-container">
+            <button class="diff-btn" onclick="selectDifficulty('easy')">简单</button>
+            <button class="diff-btn active" onclick="selectDifficulty('medium')">普通</button>
+            <button class="diff-btn" onclick="selectDifficulty('hard')">困难</button>
+        </div>
+
+        <button id="start-btn">点击开始</button>
+    </div>
+
+    <script>
+        // --- 难度配置 ---
+        // 修改点: 减少了所有难度下的 maxEnemies 数量
+        const DIFFICULTY_SETTINGS = {
+            easy: { maxEnemies: 2, radius: 2.0, lifeTime: 5.0, scoreMult: 1 },
+            medium: { maxEnemies: 3, radius: 1.2, lifeTime: 4.0, scoreMult: 2 },
+            hard: { maxEnemies: 5, radius: 0.6, lifeTime: 3.0, scoreMult: 3 }
+        };
+        let currentDifficulty = 'medium'; // 默认普通
+
+        // --- 全局变量 ---
+        let scene, camera, renderer, composer;
+        let controls; 
+        let moveForward = false, moveBackward = false, moveLeft = false, moveRight = false;
+        let prevTime = performance.now();
+        
+        let isGameActive = false;
+        let score = 0;
+        let health = 100;
+        let gameProgress = 1.0; // 随时间增加的动态难度系数
+
+        const bullets = [];
+        const enemies = [];
+        const particles = [];
+
+        const COLORS = {
+            player: 0x00ffcc,
+            enemy: 0xff0055,
+            bullet: 0x00ffff,
+            grid: 0x222222
+        };
+
+        // --- UI 交互函数 ---
+        window.selectDifficulty = (level) => {
+            currentDifficulty = level;
+            // 更新按钮样式
+            const btns = document.querySelectorAll('.diff-btn');
+            btns.forEach(btn => {
+                btn.classList.remove('active');
+                if(btn.innerText === (level === 'easy' ? '简单' : level === 'medium' ? '普通' : '困难')) {
+                    btn.classList.add('active');
+                }
+            });
+        };
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x050505);
+            scene.fog = new THREE.FogExp2(0x050505, 0.02);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.y = 1.6;
+
+            renderer = new THREE.WebGLRenderer({ antialias: false });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.getElementById('container').appendChild(renderer.domElement);
+
+            controls = new THREE.PointerLockControls(camera, document.body);
+            
+            controls.addEventListener('lock', () => {
+                isGameActive = true;
+                document.getElementById('overlay').style.display = 'none';
+            });
+            controls.addEventListener('unlock', () => {
+                isGameActive = false;
+                if (health > 0) {
+                    document.getElementById('overlay').style.display = 'flex';
+                    document.querySelector('#overlay h1').innerText = "PAUSED";
+                    document.getElementById('start-btn').innerText = "继续游戏";
+                }
+            });
+
+            const gridHelper = new THREE.GridHelper(200, 100, 0x333333, 0x111111);
+            scene.add(gridHelper);
+
+            const gunGeo = new THREE.BoxGeometry(0.1, 0.1, 0.6);
+            const gunMat = new THREE.MeshBasicMaterial({ color: 0x333333, wireframe: true });
+            const gun = new THREE.Mesh(gunGeo, gunMat);
+            gun.position.set(0.2, -0.2, -0.4);
+            camera.add(gun);
+            scene.add(camera);
+
+            const renderScene = new THREE.RenderPass(scene, camera);
+            const bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+            bloomPass.threshold = 0;
+            bloomPass.strength = 2.0;
+            bloomPass.radius = 0;
+            
+            composer = new THREE.EffectComposer(renderer);
+            composer.addPass(renderScene);
+            composer.addPass(bloomPass);
+
+            window.addEventListener('resize', onWindowResize);
+            document.addEventListener('keydown', onKeyDown);
+            document.addEventListener('keyup', onKeyUp);
+            document.addEventListener('mousedown', onMouseDown);
+            
+            document.getElementById('start-btn').addEventListener('click', () => {
+                // 如果游戏结束了（血量<=0），则重置，否则只是继续
+                if (health <= 0) resetGame();
+                else if (enemies.length === 0) {
+                     // 首次开始
+                     resetGame();
+                }
+                controls.lock();
+            });
+
+            animate();
+        }
+
+        function resetGame() {
+            health = 100;
+            score = 0;
+            gameProgress = 1.0;
+            updateUI();
+            
+            // 清理旧敌人
+            enemies.forEach(e => scene.remove(e.mesh));
+            enemies.length = 0;
+            
+            // 根据当前难度设置生成敌人
+            const settings = DIFFICULTY_SETTINGS[currentDifficulty];
+            
+            // 修改点 2: 初始生成时加入"错峰"逻辑
+            // i * 0.5 意味着每个球的爆炸时间会依次推迟 0.5 秒
+            // 这样玩家就有了一个“击杀顺序”，而不是所有球同时爆炸
+            for (let i = 0; i < settings.maxEnemies; i++) {
+                spawnEnemy(i * 0.5); 
+            }
+
+            camera.position.set(0, 1.6, 0);
+            
+            document.querySelector('#overlay h1').innerText = "NEON SHOOTER";
+            document.getElementById('start-btn').innerText = "点击开始";
+        }
+
+        function onKeyDown(event) {
+            switch (event.code) {
+                case 'ArrowUp': case 'KeyW': moveForward = true; break;
+                case 'ArrowLeft': case 'KeyA': moveLeft = true; break;
+                case 'ArrowDown': case 'KeyS': moveBackward = true; break;
+                case 'ArrowRight': case 'KeyD': moveRight = true; break;
+            }
+        }
+        function onKeyUp(event) {
+            switch (event.code) {
+                case 'ArrowUp': case 'KeyW': moveForward = false; break;
+                case 'ArrowLeft': case 'KeyA': moveLeft = false; break;
+                case 'ArrowDown': case 'KeyS': moveBackward = false; break;
+                case 'ArrowRight': case 'KeyD': moveRight = false; break;
+            }
+        }
+
+        function onMouseDown(event) {
+            if (!isGameActive) return;
+            shoot();
+        }
+
+        // --- 核心游戏逻辑 ---
+        
+        function shoot() {
+            const raycaster = new THREE.Raycaster();
+            raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+
+            createLaserBeam();
+
+            const enemyMeshes = enemies.map(e => e.mesh);
+            const intersects = raycaster.intersectObjects(enemyMeshes);
+
+            if (intersects.length > 0) {
+                const hitObject = intersects[0].object;
+                const enemyIndex = enemies.findIndex(e => e.mesh === hitObject);
+                
+                if (enemyIndex > -1) {
+                    const enemy = enemies[enemyIndex];
+                    createExplosion(enemy.mesh.position, enemy.color);
+                    scene.remove(enemy.mesh);
+                    enemies.splice(enemyIndex, 1);
+                    
+                    // 立即补充新敌人
+                    // 击杀补位的球不需要额外延迟，直接按标准难度生成，维持压力
+                    spawnEnemy(0); 
+
+                    // 根据难度加分
+                    const settings = DIFFICULTY_SETTINGS[currentDifficulty];
+                    const pts = 10 * settings.scoreMult;
+                    score += pts;
+                    gameProgress += 0.05; // 游戏本身随时间微量变难
+                    
+                    updateUI();
+                    showFloatingText(`+${pts}`, window.innerWidth/2, window.innerHeight/2 - 50);
+                }
+            }
+        }
+
+        function createLaserBeam() {
+            const geometry = new THREE.BufferGeometry().setFromPoints([
+                new THREE.Vector3(0.2, -0.2, -0.5),
+                new THREE.Vector3(0, 0, -50)
+            ]);
+            const material = new THREE.LineBasicMaterial({ color: COLORS.bullet });
+            const line = new THREE.Line(geometry, material);
+            camera.add(line);
+            
+            setTimeout(() => {
+                camera.remove(line);
+                geometry.dispose();
+                material.dispose();
+            }, 50);
+        }
+
+        // 2. 敌人生成 (固定距离 + 倒计时模式)
+        // 修改点 3: 增加 extraTime 参数，用于实现错峰生成
+        function spawnEnemy(extraTime = 0) {
+            // 获取当前难度的设置
+            const settings = DIFFICULTY_SETTINGS[currentDifficulty];
+
+            // 根据难度设置球体半径
+            const geometry = new THREE.SphereGeometry(settings.radius, 24, 24); 
+            const material = new THREE.MeshBasicMaterial({ 
+                color: COLORS.enemy, 
+                wireframe: true,
+                transparent: true,
+                opacity: 0.8
+            });
+            const mesh = new THREE.Mesh(geometry, material);
+
+            // 固定生成距离 (30米)
+            const fixedDistance = 30;
+
+            const forward = new THREE.Vector3(0, 0, -1);
+            forward.applyQuaternion(camera.quaternion);
+            forward.y = 0;
+            forward.normalize();
+
+            // 60度范围
+            const angleOffset = (Math.random() - 0.5) * (Math.PI / 3);
+            const spawnDir = forward.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), angleOffset);
+
+            // 设置固定位置
+            mesh.position.copy(camera.position).add(spawnDir.multiplyScalar(fixedDistance));
+            // 高度范围微调，让你需要上下瞄准
+            mesh.position.y = 1.6 + (Math.random() - 0.5) * 10; 
+
+            scene.add(mesh);
+            
+            // 敌人对象现在包含生命倒计时
+            // life = 标准时间 + 额外的错峰时间
+            enemies.push({
+                mesh: mesh,
+                maxLife: settings.lifeTime, // 用于计算变红阈值的基准
+                life: settings.lifeTime + extraTime, // 实际存活时间
+                color: COLORS.enemy
+            });
+        }
+
+        // 3. 爆炸粒子
+        function createExplosion(pos, colorHex) {
+            const count = 20;
+            const geo = new THREE.BufferGeometry();
+            const positions = [];
+            const vels = [];
+
+            for(let i=0; i<count; i++) {
+                positions.push(pos.x, pos.y, pos.z);
+                vels.push(
+                    (Math.random()-0.5) * 0.5,
+                    (Math.random()-0.5) * 0.5,
+                    (Math.random()-0.5) * 0.5
+                );
+            }
+            geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            
+            const mat = new THREE.PointsMaterial({
+                color: colorHex,
+                size: 0.5,
+                transparent: true,
+                blending: THREE.AdditiveBlending
+            });
+
+            const particleSystem = new THREE.Points(geo, mat);
+            particleSystem.userData = { velocities: vels, life: 1.0 };
+            scene.add(particleSystem);
+            particles.push(particleSystem);
+        }
+
+        // --- 游戏循环 ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const time = performance.now();
+            const delta = (time - prevTime) / 1000;
+            prevTime = time;
+
+            if (isGameActive) {
+                const speed = 10.0 * delta;
+                if (moveForward) controls.moveForward(speed);
+                if (moveBackward) controls.moveForward(-speed);
+                if (moveLeft) controls.moveRight(-speed);
+                if (moveRight) controls.moveRight(speed);
+
+                for (let i = enemies.length - 1; i >= 0; i--) {
+                    const e = enemies[i];
+                    
+                    // 自转效果
+                    e.mesh.rotation.x += delta;
+                    e.mesh.rotation.y += delta;
+
+                    // 倒计时逻辑
+                    e.life -= delta;
+
+                    // 视觉反馈：随着时间减少，变得更红、抖动
+                    const lifeRatio = e.life / e.maxLife;
+                    
+                    if (lifeRatio < 0.3) {
+                        // 危险警告：最后30%时间开始变红且抖动
+                        e.mesh.material.color.setHex(0xff0000);
+                        e.mesh.position.x += (Math.random() - 0.5) * 0.1;
+                        e.mesh.position.y += (Math.random() - 0.5) * 0.1;
+                    }
+
+                    // 倒计时结束，玩家扣血
+                    if (e.life <= 0) {
+                        health -= 10;
+                        updateUI();
+                        
+                        // 播放自爆特效（不加分）
+                        createExplosion(e.mesh.position, 0xff0000);
+                        scene.remove(e.mesh);
+                        enemies.splice(i, 1);
+                        
+                        // 刷新新敌人
+                        spawnEnemy();
+
+                        // 屏幕受伤红闪
+                        const ui = document.getElementById('ui-layer');
+                        ui.style.backgroundColor = 'rgba(255,0,0,0.3)';
+                        setTimeout(() => ui.style.backgroundColor = 'transparent', 100);
+
+                        if (health <= 0) gameOver();
+                    }
+                }
+
+                for (let i = particles.length - 1; i >= 0; i--) {
+                    const p = particles[i];
+                    p.userData.life -= delta * 2;
+                    
+                    if (p.userData.life <= 0) {
+                        scene.remove(p);
+                        particles.splice(i, 1);
+                    } else {
+                        const positions = p.geometry.attributes.position.array;
+                        const vels = p.userData.velocities;
+                        
+                        for(let j=0; j<positions.length/3; j++) {
+                            positions[j*3] += vels[j*3];
+                            positions[j*3+1] += vels[j*3+1];
+                            positions[j*3+2] += vels[j*3+2];
+                        }
+                        p.geometry.attributes.position.needsUpdate = true;
+                        p.material.opacity = p.userData.life;
+                    }
+                }
+            }
+
+            composer.render();
+        }
+
+        function updateUI() {
+            document.getElementById('score').innerText = score;
+            document.getElementById('health').innerText = health;
+            if (health < 30) {
+                document.getElementById('health').style.color = 'red';
+            } else {
+                document.getElementById('health').style.color = '#ff0055';
+            }
+        }
+
+        function showFloatingText(text, x, y) {
+            const el = document.createElement('div');
+            el.className = 'hit-text';
+            el.innerText = text;
+            el.style.left = x + 'px';
+            el.style.top = y + 'px';
+            document.body.appendChild(el);
+            setTimeout(() => el.remove(), 1000);
+        }
+
+        function gameOver() {
+            isGameActive = false;
+            controls.unlock();
+            document.getElementById('overlay').style.display = 'flex';
+            document.querySelector('#overlay h1').innerText = "GAME OVER";
+            document.querySelector('#overlay p').innerText = `最终得分: ${score}`;
+            document.getElementById('start-btn').innerText = "重新开始";
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        init();
+    </script>
+</body>
+</html>
