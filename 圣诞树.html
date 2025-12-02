@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ultimate Cyberpunk Tree</title>
+    <!-- 核心库: Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- 核心库: MediaPipe (手势) -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <!-- 后期处理 (Bloom) -->
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+
+    <style>
+        body { margin: 0; overflow: hidden; background: #010103; font-family: 'Segoe UI', sans-serif; }
+        #canvas-container { width: 100vw; height: 100vh; position: absolute; top: 0; left: 0; z-index: 1; }
+        
+        /* 隐藏视频输入 */
+        #input_video { display: none; }
+        
+        /* 手势预览窗口 */
+        #camera-preview {
+            position: absolute; bottom: 20px; right: 20px;
+            width: 160px; height: 120px;
+            background: rgba(0,0,0,0.5);
+            border: 1px solid #00d2ff;
+            border-radius: 8px;
+            z-index: 10;
+            transform: scaleX(-1); /* 镜像 */
+            opacity: 0.7;
+        }
+
+        #ui {
+            position: absolute; top: 30px; left: 50%;
+            transform: translateX(-50%);
+            text-align: center;
+            color: white; z-index: 10;
+            pointer-events: none;
+        }
+        h1 {
+            font-weight: 100; letter-spacing: 8px; margin: 0;
+            text-shadow: 0 0 20px #00d2ff; font-size: 24px;
+            background: linear-gradient(to right, #00d2ff, #ffffff);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        #status {
+            margin-top: 15px; font-size: 12px; color: rgba(255,255,255,0.8);
+            background: rgba(0, 0, 0, 0.4);
+            padding: 6px 12px; border-radius: 20px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            display: inline-block;
+            backdrop-filter: blur(5px);
+        }
+
+        #loading {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: #000; z-index: 100;
+            display: flex; justify-content: center; align-items: center;
+            flex-direction: column; color: #fff;
+            transition: opacity 0.8s ease-out;
+        }
+        .btn {
+            margin-top: 30px; padding: 12px 40px;
+            background: transparent; color: #00d2ff;
+            border: 1px solid #00d2ff; font-size: 16px;
+            cursor: pointer; transition: 0.4s; letter-spacing: 2px;
+            border-radius: 30px;
+        }
+        .btn:hover { background: #00d2ff; color: #000; box-shadow: 0 0 40px rgba(0, 210, 255, 0.6); }
+    </style>
+</head>
+<body>
+
+    <div id="loading">
+        <h2 style="font-weight: 200; letter-spacing: 5px;">星河·圣诞树</h2>
+        <p style="font-size: 12px; opacity: 0.6; margin-top: 10px;">GALAXY XMAS TREE</p>
+        <button class="btn" onclick="startApp()">ENTER</button>
+    </div>
+
+    <div id="ui">
+        <h1>MERRY CHRISTMAS</h1>
+        <div id="status">Waiting for camera...</div>
+    </div>
+
+    <div id="canvas-container"></div>
+    <video id="input_video"></video>
+    <canvas id="camera-preview"></canvas>
+
+    <script>
+        // --- 全局变量 ---
+        let scene, camera, renderer, composer;
+        let treePoints, treeGeometry;
+        let ornaments = []; 
+        
+        // 粒子配置
+        const PARTICLE_COUNT = 45000; // 增加密度
+        const positions = [];
+        const targetPositions = []; 
+        const randomPositions = []; 
+        const colors = [];
+        const sizes = []; // 粒子大小变化
+
+        // 交互状态
+        let explosionFactor = 1.0; 
+        let targetExplosion = 1.0; 
+        let handDetected = false;
+        
+        // 动画时间
+        let time = 0;
+
+        function startApp() {
+            const loadEl = document.getElementById('loading');
+            loadEl.style.opacity = 0;
+            setTimeout(() => loadEl.remove(), 800);
+            initThree();
+            initMediaPipe();
+        }
+
+        function initThree() {
+            scene = new THREE.Scene();
+            // 深邃星空背景色
+            scene.fog = new THREE.FogExp2(0x010103, 0.012);
+
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 25, 75); 
+
+            renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); // 性能优化
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            // 粒子材质 (Shader材质太复杂，我们用 vertexColors 配合贴图模拟)
+            // 为了美感，我们不使用图片贴图，而是使用高精度的圆形绘制
+            const pointMat = new THREE.PointsMaterial({
+                size: 0.2,
+                vertexColors: true,
+                blending: THREE.AdditiveBlending,
+                transparent: true,
+                opacity: 0.9,
+                depthWrite: false
+            });
+
+            generateTree();
+
+            treeGeometry = new THREE.BufferGeometry();
+            treeGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            treeGeometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+            // 存储初始随机偏移，用于动画
+            const randomness = new Float32Array(PARTICLE_COUNT);
+            for(let i=0; i<PARTICLE_COUNT; i++) randomness[i] = Math.random();
+            treeGeometry.setAttribute('random', new THREE.BufferAttribute(randomness, 1));
+            
+            treePoints = new THREE.Points(treeGeometry, pointMat);
+            scene.add(treePoints);
+
+            // 镜面反射地面
+            const groundGeo = new THREE.PlaneGeometry(300, 300);
+            const groundMat = new THREE.MeshBasicMaterial({ 
+                color: 0x050510, 
+                transparent: true, 
+                opacity: 0.3,
+                side: THREE.DoubleSide
+            });
+            const ground = new THREE.Mesh(groundGeo, groundMat);
+            ground.rotation.x = -Math.PI / 2;
+            scene.add(ground);
+
+            // 后期处理 (Bloom是灵魂)
+            const renderScene = new THREE.RenderPass(scene, camera);
+            const bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+            bloomPass.threshold = 0.1;
+            bloomPass.strength = 1.2; // 柔和的辉光
+            bloomPass.radius = 0.8;
+
+            composer = new THREE.EffectComposer(renderer);
+            composer.addPass(renderScene);
+            composer.addPass(bloomPass);
+
+            animate();
+        }
+
+        // --- 核心生成算法：黄金螺旋树 ---
+        function generateTree() {
+            const height = 55;
+            const maxRadius = 18;
+
+            // 1. 树体粒子 (占 80%)
+            const treeParticleCount = Math.floor(PARTICLE_COUNT * 0.85);
+            
+            for(let i=0; i<treeParticleCount; i++) {
+                // 进度 0(底) -> 1(顶)
+                // 使用 pow 让底部粒子更多
+                const progress = Math.pow(i / treeParticleCount, 0.8);
+                const y = progress * height;
+                
+                // 树形曲线：底部宽，顶部尖，带一点自然内凹
+                const levelRadius = maxRadius * (1 - progress) * Math.pow(1 - progress * 0.3, 0.5);
+                
+                // 黄金角度分布 (让粒子不重叠，呈现完美螺旋)
+                const angle = i * 2.39996; // 黄金角 (约137.5度)
+                
+                // 半径分布：主要集中在表面，内部有少量填充
+                let r = Math.sqrt(Math.random()) * levelRadius;
+                // 强制让更多粒子去表面 (模拟树叶层)
+                if (Math.random() > 0.3) r = levelRadius * (0.8 + Math.random() * 0.2);
+
+                const x = Math.cos(angle) * r;
+                const z = Math.sin(angle) * r;
+
+                // 目标位置
+                targetPositions.push(x, y, z);
+
+                // 散开位置：螺旋星系状
+                const galaxyAngle = angle + Math.random() * 2;
+                const galaxyR = 50 + Math.random() * 150;
+                const rx = Math.cos(galaxyAngle) * galaxyR;
+                const rz = Math.sin(galaxyAngle) * galaxyR;
+                const ry = (Math.random() - 0.5) * 80 + 30;
+                
+                positions.push(rx, ry, rz);
+                randomPositions.push(rx, ry, rz);
+
+                // 颜色逻辑
+                const color = new THREE.Color();
+                
+                // 基础色：深绿 -> 嫩绿
+                // 树梢(y高)偏亮，树底偏暗
+                const hue = 0.28 + Math.random() * 0.05; // Green ~ Cyan range
+                const saturation = 0.8;
+                let lightness = 0.1 + (y / height) * 0.4;
+                
+                // 表面亮，内部暗
+                lightness += (r / levelRadius) * 0.2;
+
+                // 2% 的概率变成 "雪花" (白色)
+                if (Math.random() > 0.98) {
+                    color.setHex(0xffffff);
+                } else {
+                    color.setHSL(hue, saturation, lightness);
+                }
+                colors.push(color.r, color.g, color.b);
+            }
+
+            // 2. 螺旋金色彩带 (占 15%)
+            const ribbonCount = PARTICLE_COUNT - treeParticleCount;
+            const coils = 12; // 缠绕圈数
+            
+            for(let i=0; i<ribbonCount; i++) {
+                const t = i / ribbonCount; // 0 -> 1
+                const y = t * height;
+                
+                // 半径比树体稍微大一点点
+                const levelRadius = (maxRadius * (1 - t) * Math.pow(1 - t * 0.3, 0.5)) + 0.5;
+                
+                // 螺旋角度
+                const angle = t * Math.PI * 2 * coils;
+                
+                // 在线条周围随机抖动，形成光带
+                const spread = 0.8;
+                const x = Math.cos(angle) * levelRadius + (Math.random()-0.5)*spread;
+                const z = Math.sin(angle) * levelRadius + (Math.random()-0.5)*spread;
+                
+                targetPositions.push(x, y, z);
+                
+                // 散开位置
+                const rx = (Math.random() - 0.5) * 300;
+                const ry = (Math.random() - 0.5) * 300 + 50;
+                const rz = (Math.random() - 0.5) * 300;
+                positions.push(rx, ry, rz);
+                randomPositions.push(rx, ry, rz);
+
+                // 颜色：金色/暖光
+                const color = new THREE.Color();
+                if (Math.random() > 0.5) color.setHex(0xffd700); // Gold
+                else color.setHex(0xffaa00); // Orange Gold
+                colors.push(color.r, color.g, color.b);
+            }
+
+            // 3. 顶部星星 (物理实体)
+            const starGeo = new THREE.OctahedronGeometry(2.5, 0);
+            const starMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+            const starMesh = new THREE.Mesh(starGeo, starMat);
+            scene.add(starMesh);
+            
+            // 加上光晕
+            const starGlowGeo = new THREE.SphereGeometry(4, 16, 16);
+            const starGlowMat = new THREE.MeshBasicMaterial({ 
+                color: 0xffffcc, 
+                transparent: true, 
+                opacity: 0.4,
+                side: THREE.BackSide 
+            });
+            const starGlow = new THREE.Mesh(starGlowGeo, starGlowMat);
+            starMesh.add(starGlow);
+
+            registerDynamicObj(starMesh, new THREE.Vector3(0, height + 1, 0));
+
+            // 4. 悬浮装饰球 (红/蓝宝石)
+            const ornamentGeo = new THREE.SphereGeometry(0.6, 16, 16);
+            const gemColors = [0xff0055, 0x0088ff, 0xff3300]; // 赛博红、蓝、橙
+            
+            for(let i=0; i<60; i++) {
+                const color = gemColors[Math.floor(Math.random() * gemColors.length)];
+                const mat = new THREE.MeshBasicMaterial({ color: color });
+                const mesh = new THREE.Mesh(ornamentGeo, mat);
+                scene.add(mesh);
+                
+                // 随机分布在树表面
+                const t = Math.random();
+                const y = t * (height - 5) + 2;
+                const r = (maxRadius * (1 - t) * Math.pow(1 - t * 0.3, 0.5)) + 0.2;
+                const angle = Math.random() * Math.PI * 2;
+                
+                registerDynamicObj(mesh, new THREE.Vector3(Math.cos(angle)*r, y, Math.sin(angle)*r));
+            }
+        }
+
+        function registerDynamicObj(mesh, targetOffset) {
+            const rx = (Math.random() - 0.5) * 300;
+            const ry = (Math.random() - 0.5) * 300 + 50;
+            const rz = (Math.random() - 0.5) * 300;
+            mesh.position.set(rx, ry, rz);
+            ornaments.push({
+                mesh: mesh,
+                target: targetOffset,
+                random: new THREE.Vector3(rx, ry, rz)
+            });
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            time += 0.01;
+
+            if (!handDetected) targetExplosion = 1.0;
+            // 缓动系数
+            explosionFactor += (targetExplosion - explosionFactor) * 0.05;
+
+            // 1. 粒子动画
+            const posAttr = treeGeometry.attributes.position;
+            const randomAttr = treeGeometry.attributes.random;
+            const currentPos = posAttr.array;
+            
+            for(let i=0; i<PARTICLE_COUNT; i++) {
+                const ix = i*3;
+                
+                // 目标位置
+                const tx = targetPositions[ix];
+                const ty = targetPositions[ix+1];
+                const tz = targetPositions[ix+2];
+                
+                // 散开位置
+                const rx = randomPositions[ix];
+                const ry = randomPositions[ix+1];
+                const rz = randomPositions[ix+2];
+
+                // 呼吸效果 (基于 random 属性)
+                const rnd = randomAttr.array[i];
+                const breathe = Math.sin(time * 2 + rnd * 10) * 0.1;
+
+                // 插值
+                let x = tx + (rx - tx) * explosionFactor;
+                let y = ty + (ry - ty) * explosionFactor;
+                let z = tz + (rz - tz) * explosionFactor;
+
+                // 树形态时的微动
+                if (explosionFactor < 0.5) {
+                    // 螺旋上升感
+                    if (i > PARTICLE_COUNT * 0.85) { // 彩带部分
+                        // 让彩带流动
+                        // 这里做简单的闪烁位移太复杂，直接加呼吸
+                    }
+                } else {
+                    // 散开时的漂浮
+                    y += Math.sin(time + x * 0.1) * 0.2;
+                }
+
+                currentPos[ix] = x;
+                currentPos[ix+1] = y;
+                currentPos[ix+2] = z;
+            }
+            posAttr.needsUpdate = true;
+
+            // 2. 实体动画
+            ornaments.forEach(obj => {
+                const tx = obj.target.x;
+                const ty = obj.target.y;
+                const tz = obj.target.z;
+                
+                const rx = obj.random.x;
+                const ry = obj.random.y;
+                const rz = obj.random.z;
+
+                obj.mesh.position.x = tx + (rx - tx) * explosionFactor;
+                obj.mesh.position.y = ty + (ry - ty) * explosionFactor;
+                obj.mesh.position.z = tz + (rz - tz) * explosionFactor;
+                
+                // 散开时自转
+                if (explosionFactor > 0.1) {
+                    obj.mesh.rotation.x += 0.02;
+                    obj.mesh.rotation.y += 0.02;
+                } else {
+                    obj.mesh.rotation.set(0,0,0);
+                    // 顶部星星自转
+                    if (obj.mesh.geometry.type === 'OctahedronGeometry') {
+                        obj.mesh.rotation.y = time;
+                    }
+                }
+            });
+
+            // 3. 整体旋转
+            if (explosionFactor < 0.2) {
+                // 组装好后，缓慢优雅旋转
+                treePoints.rotation.y = time * 0.1;
+                // 装饰物跟随旋转 (这需要复杂的矩阵运算，这里简化：让整个场景旋转)
+                scene.rotation.y = time * 0.1;
+            } else {
+                // 散开时，极慢旋转
+                scene.rotation.y += 0.0005;
+            }
+
+            composer.render();
+        }
+
+        // --- 手势部分 ---
+        function initMediaPipe() {
+            const videoElement = document.getElementById('input_video');
+            const previewCanvas = document.getElementById('camera-preview');
+            const previewCtx = previewCanvas.getContext('2d');
+            const statusDiv = document.getElementById('status');
+
+            const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+            hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+
+            hands.onResults((results) => {
+                previewCtx.save();
+                previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+                previewCtx.translate(previewCanvas.width, 0);
+                previewCtx.scale(-1, 1);
+                previewCtx.drawImage(results.image, 0, 0, previewCanvas.width, previewCanvas.height);
+                
+                if (results.multiHandLandmarks && results.multiHandLandmarks[0]) {
+                    const landmarks = results.multiHandLandmarks[0];
+                    drawConnectors(previewCtx, landmarks, HAND_CONNECTIONS, {color: '#00d2ff', lineWidth: 2});
+                    drawLandmarks(previewCtx, landmarks, {color: '#fff', radius: 2});
+                    
+                    handDetected = true;
+                    // 开合计算
+                    const wrist = landmarks[0];
+                    let avgDist = 0;
+                    [8, 12, 16, 20].forEach(i => {
+                        const dx = landmarks[i].x - wrist.x;
+                        const dy = landmarks[i].y - wrist.y;
+                        avgDist += Math.sqrt(dx*dx + dy*dy);
+                    });
+                    avgDist /= 4;
+                    // 动态调整阈值，让手感更细腻
+                    let openness = (avgDist - 0.15) / 0.25; 
+                    targetExplosion = Math.max(0, Math.min(1, openness));
+
+                    if (openness > 0.6) { 
+                        statusDiv.innerText = "🖐️ DISPERSE"; 
+                        statusDiv.style.color = "#ff0055"; 
+                        statusDiv.style.borderColor = "#ff0055";
+                    }
+                    else if (openness < 0.3) { 
+                        statusDiv.innerText = "✊ ASSEMBLE"; 
+                        statusDiv.style.color = "#00ff00"; 
+                        statusDiv.style.borderColor = "#00ff00";
+                    }
+                    else statusDiv.innerText = "Processing...";
+                } else {
+                    handDetected = false;
+                    statusDiv.innerText = "No Hand Detected";
+                    statusDiv.style.color = "#aaa";
+                    statusDiv.style.borderColor = "#aaa";
+                }
+                previewCtx.restore();
+            });
+
+            const camera = new Camera(videoElement, {
+                onFrame: async () => { await hands.send({image: videoElement}); },
+                width: 320, height: 240
+            });
+            camera.start();
+        }
+
+        window.addEventListener('resize', () => {
+            if(camera) {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+            }
+            if(renderer) renderer.setSize(window.innerWidth, window.innerHeight);
+            if(composer) composer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
